@@ -335,10 +335,17 @@
 
 <script>
     const DEVICE_ID = "Riztom Tamvan 01";
-    const client = new Paho.MQTT.Client("broker.emqx.io", 8084, "web_" + Math.random().toString(16).substr(2, 8));
+    
+    // Generasi ID unik agar tidak bertabrakan dengan koneksi lain
+    const clientId = "web_client_" + Math.random().toString(36).substring(2, 10);
+    
+    // Inisialisasi Paho Client dengan SSL & Path '/mqtt'
+    const client = new Paho.MQTT.Client("broker.emqx.io", 8084, "/mqtt", clientId);
 
     // Live Clock
-    setInterval(() => { document.getElementById('clock').innerText = new Date().toLocaleTimeString(); }, 1000);
+    setInterval(() => { 
+        document.getElementById('clock').innerText = new Date().toLocaleTimeString(); 
+    }, 1000);
 
     // Setup Dark Styled Chart.js
     const ctx = document.getElementById('sensorChart').getContext('2d');
@@ -375,14 +382,23 @@
         }
     });
 
-    client.onConnectionLost = () => { 
+    client.onConnectionLost = (responseObject) => { 
+        console.log("MQTT Connection Lost: " + responseObject.errorMessage);
         document.getElementById('mqtt-status').className = 'badge bg-red'; 
         document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terputus'; 
+        // Otomatis coba re-connect setelah 3 detik
+        setTimeout(connectMQTT, 3000);
     };
 
     client.onMessageArrived = (msg) => {
         const topic = msg.destinationName;
-        const payload = JSON.parse(msg.payloadString);
+        let payload;
+        try {
+            payload = JSON.parse(msg.payloadString);
+        } catch(e) {
+            console.log("Raw Payload: ", msg.payloadString);
+            return;
+        }
 
         if (topic.includes("telemetry")) {
             document.getElementById('val-temp').innerText = payload.temp + " °C";
@@ -410,22 +426,36 @@
         }
     };
 
-    client.connect({ 
-        useSSL: true,
-        timeout: 5,
-        onSuccess: () => {
-            document.getElementById('mqtt-status').className = 'badge bg-green';
-            document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terhubung';
-            client.subscribe(`mycocontrol/${DEVICE_ID}/#`);
-        },
-        onFailure: (err) => {
-            console.log("MQTT Error: ", err);
-            document.getElementById('mqtt-status').className = 'badge bg-red';
-            document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Gagal Koneksi';
-        }
-    });
+    function connectMQTT() {
+        console.log("Connecting to MQTT Broker via WSS...");
+        client.connect({ 
+            useSSL: true,
+            timeout: 5,
+            keepAliveInterval: 30,
+            onSuccess: () => {
+                console.log("MQTT Connected Successfully!");
+                document.getElementById('mqtt-status').className = 'badge bg-green';
+                document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terhubung';
+                client.subscribe(`mycocontrol/${DEVICE_ID}/#`);
+            },
+            onFailure: (err) => {
+                console.log("MQTT Connection Failed: ", err);
+                document.getElementById('mqtt-status').className = 'badge bg-red';
+                document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Gagal Koneksi';
+                // Retry koneksi otomatis
+                setTimeout(connectMQTT, 5000);
+            }
+        });
+    }
+
+    // Jalankan Koneksi
+    connectMQTT();
 
     function sendCmd(target, cmd) {
+        if (!client.isConnected()) {
+            alert("Broker belum terhubung!");
+            return;
+        }
         const message = new Paho.MQTT.Message(cmd);
         message.destinationName = `mycocontrol/${DEVICE_ID}/cmd/${target}`;
         client.send(message);
