@@ -50,6 +50,8 @@
             border-radius: 16px;
             margin-bottom: 20px;
             box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+            flex-wrap: wrap;
+            gap: 10px;
         }
 
         .header h2 {
@@ -61,6 +63,13 @@
             background: linear-gradient(135deg, #a7f3d0 0%, #3b82f6 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
+        }
+
+        .status-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
         }
 
         .badge {
@@ -236,10 +245,15 @@
 <div class="container">
     <!-- Header -->
     <div class="header">
-        <h2><i class="fa-solid font-awesome-logo-full fa-seedling"></i> Riztom Tamvan 01</h2>
-        <div>
+        <h2><i class="fa-solid fa-seedling"></i> Riztom Tamvan 01</h2>
+        <div class="status-container">
             <span id="clock" style="color: var(--text-muted); font-weight: 500; margin-right: 10px;">00:00:00</span>
+            
+            <!-- Status Koneksi Broker -->
             <span id="mqtt-status" class="badge bg-red"><span class="pulse-dot"></span> Broker Terputus</span>
+            
+            <!-- Status Koneksi ESP32 (Baru Ditambahkan) -->
+            <span id="esp-status" class="badge bg-red"><span class="pulse-dot"></span> ESP32 Offline</span>
         </div>
     </div>
 
@@ -336,18 +350,21 @@
 <script>
     const DEVICE_ID = "Riztom Tamvan 01";
     
-    // Generasi ID unik agar tidak bertabrakan dengan koneksi lain
+    // Generasi ID unik
     const clientId = "web_client_" + Math.random().toString(36).substring(2, 10);
     
-    // Inisialisasi Paho Client dengan SSL & Path '/mqtt'
+    // Inisialisasi Paho Client
     const client = new Paho.MQTT.Client("broker.emqx.io", 8084, "/mqtt", clientId);
+
+    // Timeout Tracker untuk Deteksi ESP32 Terputus/Mati
+    let espTimeout = null;
 
     // Live Clock
     setInterval(() => { 
         document.getElementById('clock').innerText = new Date().toLocaleTimeString(); 
     }, 1000);
 
-    // Setup Dark Styled Chart.js
+    // Setup Chart.js
     const ctx = document.getElementById('sensorChart').getContext('2d');
     const chart = new Chart(ctx, {
         type: 'line',
@@ -386,13 +403,23 @@
         console.log("MQTT Connection Lost: " + responseObject.errorMessage);
         document.getElementById('mqtt-status').className = 'badge bg-red'; 
         document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terputus'; 
-        // Otomatis coba re-connect setelah 3 detik
+        setEspStatus(false);
         setTimeout(connectMQTT, 3000);
     };
 
     client.onMessageArrived = (msg) => {
         const topic = msg.destinationName;
         let payload;
+
+        // Setiap ada pesan yang masuk dari ESP32, perbarui timer keaktifan ESP32
+        resetEspTimeout();
+
+        if (topic.includes("status/online")) {
+            const isOnline = msg.payloadString.trim().toLowerCase() === "online";
+            setEspStatus(isOnline);
+            return;
+        }
+
         try {
             payload = JSON.parse(msg.payloadString);
         } catch(e) {
@@ -435,17 +462,38 @@
             onSuccess: () => {
                 console.log("MQTT Connected Successfully!");
                 document.getElementById('mqtt-status').className = 'badge bg-green';
-                document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terhubung';
+                document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Broker Terhub';
                 client.subscribe(`mycocontrol/${DEVICE_ID}/#`);
             },
             onFailure: (err) => {
                 console.log("MQTT Connection Failed: ", err);
                 document.getElementById('mqtt-status').className = 'badge bg-red';
                 document.getElementById('mqtt-status').innerHTML = '<span class="pulse-dot"></span> Gagal Koneksi';
-                // Retry koneksi otomatis
+                setEspStatus(false);
                 setTimeout(connectMQTT, 5000);
             }
         });
+    }
+
+    // Fungsi Mengatur Tampilan Status ESP32
+    function setEspStatus(isOnline) {
+        const espBadge = document.getElementById('esp-status');
+        if (isOnline) {
+            espBadge.className = 'badge bg-green';
+            espBadge.innerHTML = '<span class="pulse-dot"></span> ESP32 Online';
+        } else {
+            espBadge.className = 'badge bg-red';
+            espBadge.innerHTML = '<span class="pulse-dot"></span> ESP32 Offline';
+        }
+    }
+
+    // Jika ESP32 tidak mengirim pesan apa pun selama 10 detik, anggap Offline
+    function resetEspTimeout() {
+        setEspStatus(true);
+        clearTimeout(espTimeout);
+        espTimeout = setTimeout(() => {
+            setEspStatus(false);
+        }, 10000); // 10 Detik batas toleransi
     }
 
     // Jalankan Koneksi
